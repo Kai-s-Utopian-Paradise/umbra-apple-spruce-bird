@@ -57,8 +57,8 @@ function drawFrame(
     if (!sctx) return;
     blitCover(sctx, video, sw, sh, mirror);
     const frame = sctx.getImageData(0, 0, sw, sh);
-    const processed = mappaCelPass(sw, sh, frame.data);
-    sctx.putImageData(new ImageData(new Uint8ClampedArray(processed), sw, sh), 0, 0);
+    mappaCelPass(sw, sh, frame.data, frame.data);
+    sctx.putImageData(frame, 0, 0);
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(small, 0, 0, w, h);
     compositeBloom(ctx, small, w, h);
@@ -129,6 +129,7 @@ export function mappaCelPass(
   width: number,
   height: number,
   data: Uint8ClampedArray,
+  target?: Uint8ClampedArray,
 ): Uint8ClampedArray {
   const count = width * height;
   const smoothR = new Float32Array(count);
@@ -136,61 +137,131 @@ export function mappaCelPass(
   const smoothB = new Float32Array(count);
   const luma = new Float32Array(count);
 
-  // Pass 1: Edge-preserving 4-quadrant Kuwahara-lite smoothing (radius 1)
+  // Pass 1: Edge-preserving 4-quadrant Kuwahara-lite smoothing (radius 1, zero per-pixel allocs)
   for (let y = 0; y < height; y++) {
     const ym1 = y > 0 ? y - 1 : 0;
     const yp1 = y + 1 < height ? y + 1 : height - 1;
+    const rowYm1 = ym1 * width;
+    const rowY = y * width;
+    const rowYp1 = yp1 * width;
+
     for (let x = 0; x < width; x++) {
       const xm1 = x > 0 ? x - 1 : 0;
       const xp1 = x + 1 < width ? x + 1 : width - 1;
-      const p = y * width + x;
+      const p = rowY + x;
 
-      let bestVar = Infinity;
-      let bestR = data[p * 4];
-      let bestG = data[p * 4 + 1];
-      let bestB = data[p * 4 + 2];
+      const iTL = (rowYm1 + xm1) * 4;
+      const iT = (rowYm1 + x) * 4;
+      const iTR = (rowYm1 + xp1) * 4;
+      const iL = (rowY + xm1) * 4;
+      const iC = p * 4;
+      const iR = (rowY + xp1) * 4;
+      const iBL = (rowYp1 + xm1) * 4;
+      const iB = (rowYp1 + x) * 4;
+      const iBR = (rowYp1 + xp1) * 4;
 
-      const quads: [number, number, number, number][] = [
-        [xm1, x, ym1, y],
-        [x, xp1, ym1, y],
-        [xm1, x, y, yp1],
-        [x, xp1, y, yp1],
-      ];
+      // Quadrant 0: top-left (iTL, iT, iL, iC)
+      let mr = (data[iTL] + data[iT] + data[iL] + data[iC]) * 0.25;
+      let mg = (data[iTL + 1] + data[iT + 1] + data[iL + 1] + data[iC + 1]) * 0.25;
+      let mb = (data[iTL + 2] + data[iT + 2] + data[iL + 2] + data[iC + 2]) * 0.25;
+      let bestVar =
+        0.299 *
+          ((data[iTL] - mr) ** 2 +
+            (data[iT] - mr) ** 2 +
+            (data[iL] - mr) ** 2 +
+            (data[iC] - mr) ** 2) +
+        0.587 *
+          ((data[iTL + 1] - mg) ** 2 +
+            (data[iT + 1] - mg) ** 2 +
+            (data[iL + 1] - mg) ** 2 +
+            (data[iC + 1] - mg) ** 2) +
+        0.114 *
+          ((data[iTL + 2] - mb) ** 2 +
+            (data[iT + 2] - mb) ** 2 +
+            (data[iL + 2] - mb) ** 2 +
+            (data[iC + 2] - mb) ** 2);
+      let bestR = mr;
+      let bestG = mg;
+      let bestB = mb;
 
-      for (let q = 0; q < 4; q++) {
-        const [x0, x1, y0, y1] = quads[q];
-        const i00 = (y0 * width + x0) * 4;
-        const i10 = (y0 * width + x1) * 4;
-        const i01 = (y1 * width + x0) * 4;
-        const i11 = (y1 * width + x1) * 4;
+      // Quadrant 1: top-right (iT, iTR, iC, iR)
+      mr = (data[iT] + data[iTR] + data[iC] + data[iR]) * 0.25;
+      mg = (data[iT + 1] + data[iTR + 1] + data[iC + 1] + data[iR + 1]) * 0.25;
+      mb = (data[iT + 2] + data[iTR + 2] + data[iC + 2] + data[iR + 2]) * 0.25;
+      let v =
+        0.299 *
+          ((data[iT] - mr) ** 2 +
+            (data[iTR] - mr) ** 2 +
+            (data[iC] - mr) ** 2 +
+            (data[iR] - mr) ** 2) +
+        0.587 *
+          ((data[iT + 1] - mg) ** 2 +
+            (data[iTR + 1] - mg) ** 2 +
+            (data[iC + 1] - mg) ** 2 +
+            (data[iR + 1] - mg) ** 2) +
+        0.114 *
+          ((data[iT + 2] - mb) ** 2 +
+            (data[iTR + 2] - mb) ** 2 +
+            (data[iC + 2] - mb) ** 2 +
+            (data[iR + 2] - mb) ** 2);
+      if (v < bestVar) {
+        bestVar = v;
+        bestR = mr;
+        bestG = mg;
+        bestB = mb;
+      }
 
-        const mr = (data[i00] + data[i10] + data[i01] + data[i11]) * 0.25;
-        const mg = (data[i00 + 1] + data[i10 + 1] + data[i01 + 1] + data[i11 + 1]) * 0.25;
-        const mb = (data[i00 + 2] + data[i10 + 2] + data[i01 + 2] + data[i11 + 2]) * 0.25;
+      // Quadrant 2: bottom-left (iL, iC, iBL, iB)
+      mr = (data[iL] + data[iC] + data[iBL] + data[iB]) * 0.25;
+      mg = (data[iL + 1] + data[iC + 1] + data[iBL + 1] + data[iB + 1]) * 0.25;
+      mb = (data[iL + 2] + data[iC + 2] + data[iBL + 2] + data[iB + 2]) * 0.25;
+      v =
+        0.299 *
+          ((data[iL] - mr) ** 2 +
+            (data[iC] - mr) ** 2 +
+            (data[iBL] - mr) ** 2 +
+            (data[iB] - mr) ** 2) +
+        0.587 *
+          ((data[iL + 1] - mg) ** 2 +
+            (data[iC + 1] - mg) ** 2 +
+            (data[iBL + 1] - mg) ** 2 +
+            (data[iB + 1] - mg) ** 2) +
+        0.114 *
+          ((data[iL + 2] - mb) ** 2 +
+            (data[iC + 2] - mb) ** 2 +
+            (data[iBL + 2] - mb) ** 2 +
+            (data[iB + 2] - mb) ** 2);
+      if (v < bestVar) {
+        bestVar = v;
+        bestR = mr;
+        bestG = mg;
+        bestB = mb;
+      }
 
-        const vr =
-          (data[i00] - mr) ** 2 +
-          (data[i10] - mr) ** 2 +
-          (data[i01] - mr) ** 2 +
-          (data[i11] - mr) ** 2;
-        const vg =
-          (data[i00 + 1] - mg) ** 2 +
-          (data[i10 + 1] - mg) ** 2 +
-          (data[i01 + 1] - mg) ** 2 +
-          (data[i11 + 1] - mg) ** 2;
-        const vb =
-          (data[i00 + 2] - mb) ** 2 +
-          (data[i10 + 2] - mb) ** 2 +
-          (data[i01 + 2] - mb) ** 2 +
-          (data[i11 + 2] - mb) ** 2;
-
-        const v = 0.299 * vr + 0.587 * vg + 0.114 * vb;
-        if (v < bestVar) {
-          bestVar = v;
-          bestR = mr;
-          bestG = mg;
-          bestB = mb;
-        }
+      // Quadrant 3: bottom-right (iC, iR, iB, iBR)
+      mr = (data[iC] + data[iR] + data[iB] + data[iBR]) * 0.25;
+      mg = (data[iC + 1] + data[iR + 1] + data[iB + 1] + data[iBR + 1]) * 0.25;
+      mb = (data[iC + 2] + data[iR + 2] + data[iB + 2] + data[iBR + 2]) * 0.25;
+      v =
+        0.299 *
+          ((data[iC] - mr) ** 2 +
+            (data[iR] - mr) ** 2 +
+            (data[iB] - mr) ** 2 +
+            (data[iBR] - mr) ** 2) +
+        0.587 *
+          ((data[iC + 1] - mg) ** 2 +
+            (data[iR + 1] - mg) ** 2 +
+            (data[iB + 1] - mg) ** 2 +
+            (data[iBR + 1] - mg) ** 2) +
+        0.114 *
+          ((data[iC + 2] - mb) ** 2 +
+            (data[iR + 2] - mb) ** 2 +
+            (data[iB + 2] - mb) ** 2 +
+            (data[iBR + 2] - mb) ** 2);
+      if (v < bestVar) {
+        bestR = mr;
+        bestG = mg;
+        bestB = mb;
       }
 
       smoothR[p] = bestR / 255;
@@ -201,7 +272,7 @@ export function mappaCelPass(
   }
 
   // Pass 2: 4-band sculpted MAPPA cel shading + cool/warm grade + charcoal-indigo Sobel ink
-  const out = new Uint8ClampedArray(data.length);
+  const out = target ?? new Uint8ClampedArray(data.length);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const p = y * width + x;

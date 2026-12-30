@@ -59,4 +59,15 @@ describe("mappaCelPass (Canvas 2D fallback)", () => {
       `expected dark ink line at boundary (edge=${edgeLuma}, bright=${brightLuma})`,
     );
   });
+
+  it("writes directly into a caller-supplied output buffer without extra copies", () => {
+    const w = 16;
+    const h = 16;
+    const input = makeSolidNoisyBuffer(w, h, 180, 140, 120, 6);
+    const allocated = mappaCelPass(w, h, input);
+    const target = new Uint8ClampedArray(input.length);
+    const returned = mappaCelPass(w, h, input, target);
+    assert.equal(returned, target);
+    assert.deepEqual(target, allocated);
+  });
 });

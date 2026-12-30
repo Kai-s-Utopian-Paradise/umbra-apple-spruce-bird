@@ -36,6 +36,7 @@ import {
   isCompactLandscape,
   orientationAspect,
   resolveAspectOnResize,
+  shouldOverlayControlsInsideLens,
 } from "@/lib/booth/framing";
 import { BoothRenderer } from "@/lib/booth/gl";
 import {
@@ -470,7 +471,12 @@ export function PhotoBooth() {
   const active = shots.find((shot) => shot.id === activeId) ?? null;
   const showCssVideo = status === "live" && !glOk && filter !== "anime";
   const latest = shots[0];
-  const portraitOverlay = !isDesktop && !compactLandscape;
+  const overlayInsideLens = shouldOverlayControlsInsideLens({
+    isDesktop,
+    compactLandscape,
+    aspect,
+  });
+  const showPortraitDock = !isDesktop && !compactLandscape && !overlayInsideLens;
 
   const framePad = isDesktop ? 24 : 16;
   const fittedLens =
@@ -495,6 +501,72 @@ export function PhotoBooth() {
           : countdown === 0
             ? "Tap the shutter. No countdown."
             : `Tap the shutter. ${countdown} second countdown.`;
+
+  const mobileCameraBar = (
+    <>
+      <div className="no-scrollbar flex w-full gap-1.5 overflow-x-auto pb-0.5">
+        {FILTERS.map((item) => {
+          const selected = item.id === filter;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => rememberPrefs({ filter: item.id })}
+              className={
+                "flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold backdrop-blur-xs transition-transform duration-150 ease-out active:scale-[0.96] " +
+                (selected
+                  ? "bg-cream text-ink"
+                  : overlayInsideLens
+                    ? "bg-ink/75 text-cream ring-1 ring-cream/15"
+                    : "bg-panel text-cream")
+              }
+            >
+              <Swatch id={item.id} />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex items-center justify-between px-2">
+        <StripThumbButton
+          latest={latest}
+          count={shots.length}
+          onClick={() => setStripOpen(true)}
+        />
+
+        <button
+          type="button"
+          aria-label={shutterLabel}
+          disabled={status === "requesting"}
+          onClick={() => {
+            void onShutter();
+          }}
+          className="grid h-18 w-18 place-items-center rounded-full bg-gold p-1.5 shadow-lg transition-transform duration-150 ease-out active:not-disabled:scale-[0.96] disabled:opacity-40"
+        >
+          <span className="grid h-full w-full place-items-center rounded-full bg-shutter text-ink">
+            {status === "requesting" ? (
+              <LoaderCircle className="size-7 animate-spin" aria-hidden />
+            ) : (
+              <Aperture className="size-7" aria-hidden />
+            )}
+          </span>
+        </button>
+
+        <IconButton
+          label={canFlip ? "Flip camera" : "Flip camera unavailable"}
+          disabled={!canFlip || status !== "live" || count !== null}
+          compact
+          onClick={() => {
+            void openCamera(facing === "user" ? "environment" : "user", true);
+          }}
+        >
+          <SwitchCamera className="size-5" aria-hidden />
+        </IconButton>
+      </div>
+    </>
+  );
 
   const lensStage = (
     <div
@@ -540,7 +612,7 @@ export function PhotoBooth() {
               }
             />
           )}
-          {status !== "live" && <StatePanel status={status} liftForOverlay={portraitOverlay} />}
+          {status !== "live" && <StatePanel status={status} liftForOverlay={overlayInsideLens} />}
 
           {/* Optical lens corner framing marks (UI-only, never captured) */}
           <span
@@ -562,8 +634,8 @@ export function PhotoBooth() {
 
           {/* Top Lens HUD */}
           {!holdSrc && count === null && (
-            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-between gap-2">
-              <div className="pointer-events-auto flex items-center gap-1.5">
+            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-1.5">
+              <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
                 <span className="rounded-full bg-ink/80 px-2.5 py-1 text-xs font-semibold text-cream backdrop-blur-xs sm:text-sm">
                   {filterLabel(filter)}
                 </span>
@@ -583,7 +655,7 @@ export function PhotoBooth() {
                 </button>
               </div>
 
-              {!isDesktop && (
+              {!isDesktop && !compactLandscape && (
                 <div className="pointer-events-auto flex items-center gap-1.5">
                   <button
                     type="button"
@@ -624,7 +696,7 @@ export function PhotoBooth() {
             <p
               className={
                 "pointer-events-none absolute inset-x-3 z-10 text-center text-xs sm:text-sm " +
-                (portraitOverlay ? "bottom-36" : "bottom-3")
+                (overlayInsideLens ? "bottom-36" : "bottom-3")
               }
             >
               <span className="inline-block rounded-full bg-ink/80 px-3 py-1 text-cream">
@@ -657,75 +729,17 @@ export function PhotoBooth() {
               role="status"
               className={
                 "absolute left-1/2 z-30 max-w-xs -translate-x-1/2 rounded-full bg-gold px-3 py-1.5 text-center text-xs font-semibold text-ink sm:text-sm " +
-                (portraitOverlay ? "bottom-44" : "bottom-12")
+                (overlayInsideLens ? "bottom-44" : "bottom-12")
               }
             >
               {notice}
             </p>
           )}
 
-          {/* Portrait mobile camera-app bottom overlay */}
-          {portraitOverlay && (
+          {/* Portrait mobile 9:16 camera-app bottom overlay */}
+          {overlayInsideLens && (
             <div className="lens-scrim absolute inset-x-0 bottom-0 z-20 flex flex-col gap-2.5 px-3 pt-8 pb-3">
-              <div className="no-scrollbar flex w-full gap-1.5 overflow-x-auto pb-0.5">
-                {FILTERS.map((item) => {
-                  const selected = item.id === filter;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => rememberPrefs({ filter: item.id })}
-                      className={
-                        "flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold backdrop-blur-xs transition-transform duration-150 ease-out active:scale-[0.96] " +
-                        (selected
-                          ? "bg-cream text-ink"
-                          : "bg-ink/75 text-cream ring-1 ring-cream/15")
-                      }
-                    >
-                      <Swatch id={item.id} />
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex items-center justify-between px-2">
-                <StripThumbButton
-                  latest={latest}
-                  count={shots.length}
-                  onClick={() => setStripOpen(true)}
-                />
-
-                <button
-                  type="button"
-                  aria-label={shutterLabel}
-                  disabled={status === "requesting"}
-                  onClick={() => {
-                    void onShutter();
-                  }}
-                  className="grid h-18 w-18 place-items-center rounded-full bg-gold p-1.5 shadow-lg transition-transform duration-150 ease-out active:not-disabled:scale-[0.96] disabled:opacity-40"
-                >
-                  <span className="grid h-full w-full place-items-center rounded-full bg-shutter text-ink">
-                    {status === "requesting" ? (
-                      <LoaderCircle className="size-7 animate-spin" aria-hidden />
-                    ) : (
-                      <Aperture className="size-7" aria-hidden />
-                    )}
-                  </span>
-                </button>
-
-                <IconButton
-                  label={canFlip ? "Flip camera" : "Flip camera unavailable"}
-                  disabled={!canFlip || status !== "live" || count !== null}
-                  compact
-                  onClick={() => {
-                    void openCamera(facing === "user" ? "environment" : "user", true);
-                  }}
-                >
-                  <SwitchCamera className="size-5" aria-hidden />
-                </IconButton>
-              </div>
+              {mobileCameraBar}
             </div>
           )}
         </div>
@@ -771,6 +785,10 @@ export function PhotoBooth() {
       >
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
           {lensStage}
+
+          {showPortraitDock && (
+            <div className="flex shrink-0 flex-col gap-2.5 pb-1">{mobileCameraBar}</div>
+          )}
 
           {isDesktop && !compactLandscape && (
             <>
@@ -858,10 +876,35 @@ export function PhotoBooth() {
         </div>
 
         {compactLandscape ? (
-          <aside className="flex w-56 shrink-0 flex-col justify-between rounded-2xl bg-booth p-2.5">
+          <aside className="flex w-56 shrink-0 flex-col justify-between gap-1.5 rounded-2xl bg-booth p-2.5">
             <div className="flex items-center justify-between gap-1.5">
               <h1 className="font-display text-lg leading-none tracking-wide">Popbooth</h1>
               <StatusPill status={status} compact />
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => rememberPrefs({ countdown: nextCountdown(countdown) })}
+                aria-label={`Countdown ${countdown === 0 ? "off" : `${countdown} seconds`}. Tap to change.`}
+                className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-xl bg-panel px-2 text-xs font-semibold text-cream transition-transform duration-150 ease-out active:scale-[0.96]"
+              >
+                <Timer className="size-3.5 text-gold" aria-hidden />
+                {countdown === 0 ? "Timer Off" : `Timer ${countdown}s`}
+              </button>
+              <button
+                type="button"
+                aria-pressed={muted}
+                aria-label={muted ? "Unmute shutter sounds" : "Mute shutter sounds"}
+                onClick={() => rememberPrefs({ muted: !muted })}
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-panel text-cream transition-transform duration-150 ease-out active:scale-[0.96]"
+              >
+                {muted ? (
+                  <VolumeX className="size-4" aria-hidden />
+                ) : (
+                  <Volume2 className="size-4" aria-hidden />
+                )}
+              </button>
             </div>
 
             <div className="grid grid-cols-2 gap-1.5">
@@ -874,7 +917,7 @@ export function PhotoBooth() {
                     aria-pressed={selected}
                     onClick={() => rememberPrefs({ filter: item.id })}
                     className={
-                      "flex min-h-9 items-center gap-1 rounded-xl px-1.5 text-left text-[11px] font-semibold leading-tight transition-transform duration-150 ease-out active:scale-[0.96] " +
+                      "flex min-h-8 items-center gap-1 rounded-xl px-1.5 text-left text-[11px] font-semibold leading-tight transition-transform duration-150 ease-out active:scale-[0.96] " +
                       (selected ? "bg-cream text-ink" : "bg-panel text-cream")
                     }
                   >
@@ -885,7 +928,7 @@ export function PhotoBooth() {
               })}
             </div>
 
-            <div className="flex flex-col items-center gap-2">
+            <div className="flex flex-col items-center gap-1.5">
               <button
                 type="button"
                 aria-label={shutterLabel}
@@ -893,13 +936,13 @@ export function PhotoBooth() {
                 onClick={() => {
                   void onShutter();
                 }}
-                className="grid h-16 w-16 place-items-center rounded-full bg-gold p-1 transition-transform duration-150 ease-out active:not-disabled:scale-[0.96] disabled:opacity-40"
+                className="grid h-14 w-14 place-items-center rounded-full bg-gold p-1 transition-transform duration-150 ease-out active:not-disabled:scale-[0.96] disabled:opacity-40"
               >
                 <span className="grid h-full w-full place-items-center rounded-full bg-shutter text-ink">
                   {status === "requesting" ? (
-                    <LoaderCircle className="size-7 animate-spin" aria-hidden />
+                    <LoaderCircle className="size-6 animate-spin" aria-hidden />
                   ) : (
-                    <Aperture className="size-7" aria-hidden />
+                    <Aperture className="size-6" aria-hidden />
                   )}
                 </span>
               </button>
@@ -1029,13 +1072,13 @@ export function PhotoBooth() {
             }
           >
             {active && (
-              <div className="rounded-3xl bg-cream p-3 text-ink">
-                <div className="flex items-start justify-between gap-3 px-1">
+              <div className="flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden rounded-3xl bg-cream p-3 text-ink">
+                <div className="flex shrink-0 items-start justify-between gap-3 px-1">
                   <div>
-                    <Dialog.Title className="font-display text-2xl leading-none">
+                    <Dialog.Title className="font-display text-xl leading-none sm:text-2xl">
                       {filterLabel(active.filter)}
                     </Dialog.Title>
-                    <Dialog.Description className="mt-1 text-sm text-booth">
+                    <Dialog.Description className="mt-1 text-xs text-booth sm:text-sm">
                       {formatWhen(active.createdAt)}
                       {active.aspect ? ` · ${active.aspect}` : ""}
                     </Dialog.Description>
@@ -1043,23 +1086,23 @@ export function PhotoBooth() {
                   <Dialog.Close
                     type="button"
                     aria-label="Close"
-                    className="grid h-11 w-11 place-items-center rounded-full bg-ink text-cream transition-transform duration-150 ease-out active:scale-[0.96]"
+                    className="grid h-10 w-10 place-items-center rounded-full bg-ink text-cream transition-transform duration-150 ease-out active:scale-[0.96] sm:h-11 sm:w-11"
                   >
                     <X className="size-5" aria-hidden />
                   </Dialog.Close>
                 </div>
-                <div className="mt-3 flex justify-center overflow-hidden rounded-2xl bg-ink">
+                <div className="mt-2.5 flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl bg-ink">
                   <img
                     src={active.src}
                     alt=""
-                    className="max-h-[68dvh] w-auto object-contain"
+                    className="max-h-[calc(100dvh-10.5rem)] max-w-full w-auto object-contain"
                   />
                 </div>
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="mt-2.5 grid shrink-0 grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => downloadShot(active)}
-                    className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-shutter font-semibold text-ink transition-transform duration-150 ease-out active:scale-[0.96]"
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-shutter text-sm font-semibold text-ink transition-transform duration-150 ease-out active:scale-[0.96] sm:h-11"
                   >
                     <Download className="size-4" aria-hidden />
                     Download
@@ -1067,7 +1110,7 @@ export function PhotoBooth() {
                   <button
                     type="button"
                     onClick={() => removeShot(active.id)}
-                    className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-ink font-semibold text-cream transition-transform duration-150 ease-out active:scale-[0.96]"
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-ink text-sm font-semibold text-cream transition-transform duration-150 ease-out active:scale-[0.96] sm:h-11"
                   >
                     <Trash2 className="size-4" aria-hidden />
                     Delete

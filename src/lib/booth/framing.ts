@@ -65,3 +65,11 @@ export function captureSize(aspect: number): { w: number; h: number } {
 export function isCompactLandscape(width: number, height: number): boolean {
   return width > height && height <= 540 && width < 1024;
 }
+
+export function shouldOverlayControlsInsideLens(params: {
+  isDesktop: boolean;
+  compactLandscape: boolean;
+  aspect: FrameAspect;
+}): boolean {
+  return !params.isDesktop && !params.compactLandscape && params.aspect === "9:16";
+}

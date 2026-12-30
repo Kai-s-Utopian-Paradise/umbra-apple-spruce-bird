@@ -313,7 +313,11 @@ void main() {
   float vig = smoothstep(1.42, 0.36, length(p));
   col *= mix(0.84, 1.0, vig);
 
-  float n = fract(sin(dot(gl_FragCoord.xy + floor(uTime * 12.0) * 19.0, vec2(12.9898, 78.233))) * 43758.5453);
+  vec2 seed = mod(gl_FragCoord.xy, 128.0) + mod(floor(uTime * 12.0), 64.0) * 1.37;
+  vec3 p3 = fract(vec3(seed.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 19.19);
+  vec3 q = fract(p3);
+  float n = fract((q.x + q.y) * q.z + dot(q, vec3(0.37, 0.53, 0.71)));
   col += (n - 0.5) * 0.018;
 
   gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -380,6 +384,12 @@ export function halfResSize(width: number, height: number): { w: number; h: numb
 
 export function mappaInkSpan(width: number, height: number): number {
   return Math.max(1.0, Math.min(width, height) / 420);
+}
+
+export function wrapShaderTime(seconds: number): number {
+  if (!Number.isFinite(seconds)) return 0;
+  const wrapped = seconds % 60;
+  return wrapped < 0 ? wrapped + 60 : wrapped;
 }
 
 type GL = WebGLRenderingContext;
@@ -722,7 +732,7 @@ export class BoothRenderer {
     const canvas = this.display?.gl.canvas as HTMLCanvasElement | undefined;
     if (!canvas || !this.display) return;
     resizeToClient(canvas);
-    this.display.draw(video, filter, mirror, performance.now() / 1000);
+    this.display.draw(video, filter, mirror, wrapShaderTime(performance.now() / 1000));
   }
 
   snapshot(video: HTMLVideoElement, filter: FilterId, mirror: boolean, aspect: number): string {
@@ -736,7 +746,7 @@ export class BoothRenderer {
     const { w, h } = captureSize(aspect);
     this.captureCanvas.width = w;
     this.captureCanvas.height = h;
-    this.capturePipe.draw(video, filter, mirror, performance.now() / 1000);
+    this.capturePipe.draw(video, filter, mirror, wrapShaderTime(performance.now() / 1000));
     return this.captureCanvas.toDataURL("image/jpeg", 0.84);
   }
 

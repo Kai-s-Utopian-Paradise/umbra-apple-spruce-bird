@@ -9,6 +9,7 @@ import {
   isCompactLandscape,
   orientationAspect,
   resolveAspectOnResize,
+  shouldOverlayControlsInsideLens,
 } from "./framing.ts";
 import { loadShots, saveShots } from "./storage.ts";
 
@@ -95,6 +96,25 @@ describe("framing helpers", () => {
     assert.equal(isCompactLandscape(390, 844), false);
     assert.equal(isCompactLandscape(1280, 800), false);
     assert.equal(isCompactLandscape(1024, 520), false);
+  });
+
+  it("only overlays controls inside the lens on portrait mobile in 9:16 mode", () => {
+    assert.equal(
+      shouldOverlayControlsInsideLens({ isDesktop: false, compactLandscape: false, aspect: "9:16" }),
+      true,
+    );
+    assert.equal(
+      shouldOverlayControlsInsideLens({ isDesktop: false, compactLandscape: false, aspect: "16:9" }),
+      false,
+    );
+    assert.equal(
+      shouldOverlayControlsInsideLens({ isDesktop: false, compactLandscape: true, aspect: "9:16" }),
+      false,
+    );
+    assert.equal(
+      shouldOverlayControlsInsideLens({ isDesktop: true, compactLandscape: false, aspect: "9:16" }),
+      false,
+    );
   });
 });
 
