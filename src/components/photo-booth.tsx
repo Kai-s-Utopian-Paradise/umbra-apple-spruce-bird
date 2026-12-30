@@ -5,9 +5,13 @@ import {
   Camera,
   CameraOff,
   Download,
+  Images,
   LoaderCircle,
+  Monitor,
   ShieldOff,
+  Smartphone,
   SwitchCamera,
+  Timer,
   Trash2,
   TriangleAlert,
   Volume2,
@@ -22,8 +26,17 @@ import {
   type CamStatus,
   type Facing,
   type FilterId,
+  type FrameAspect,
   type Shot,
 } from "@/lib/booth/filters";
+import {
+  aspectRatioValue,
+  cameraIdealSize,
+  computeFittedLensSize,
+  isCompactLandscape,
+  orientationAspect,
+  resolveAspectOnResize,
+} from "@/lib/booth/framing";
 import { BoothRenderer } from "@/lib/booth/gl";
 import {
   loadPrefs,
@@ -70,10 +83,23 @@ const PILL: Record<CamStatus, string> = {
   unsupported: "Unavailable",
 };
 
+const COUNTDOWN_ORDER: readonly CountdownLen[] = [0, 3, 5];
+
+function nextCountdown(current: CountdownLen): CountdownLen {
+  const idx = COUNTDOWN_ORDER.indexOf(current);
+  return COUNTDOWN_ORDER[(idx + 1) % COUNTDOWN_ORDER.length];
+}
+
+function shotAspectClass(aspect: FrameAspect | undefined): string {
+  if (aspect === "16:9") return "aspect-[16/9]";
+  if (aspect === "9:16") return "aspect-[9/16]";
+  return "aspect-3/4";
+}
+
 export function PhotoBooth() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const frameRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rendererRef = useRef<BoothRenderer | null>(null);
   const runRef = useRef(0);
@@ -92,7 +118,18 @@ export function PhotoBooth() {
   const [holdSrc, setHoldSrc] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [stripOpen, setStripOpen] = useState(false);
   const [glOk, setGlOk] = useState(false);
+
+  const [frameState, setFrameState] = useState<{ aspect: FrameAspect; orientation: FrameAspect }>({
+    aspect: "16:9",
+    orientation: "16:9",
+  });
+  const [compactLandscape, setCompactLandscape] = useState(false);
+  const [stageBox, setStageBox] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [isDesktop, setIsDesktop] = useState(true);
+
+  const aspect = frameState.aspect;
 
   const statusRef = useRef(status);
   const facingRef = useRef(facing);
@@ -100,12 +137,14 @@ export function PhotoBooth() {
   const countdownRef = useRef(countdown);
   const mutedRef = useRef(muted);
   const countRef = useRef(count);
+  const aspectRef = useRef<FrameAspect>(aspect);
   statusRef.current = status;
   facingRef.current = facing;
   filterRef.current = filter;
   countdownRef.current = countdown;
   mutedRef.current = muted;
   countRef.current = count;
+  aspectRef.current = aspect;
 
   useEffect(() => {
     const prefs = loadPrefs();
@@ -114,6 +153,51 @@ export function PhotoBooth() {
     setMuted(prefs.muted);
     setShots(loadShots());
   }, []);
+
+  useEffect(() => {
+    const initialOrientation = orientationAspect(window.innerWidth, window.innerHeight);
+    setFrameState({ aspect: initialOrientation, orientation: initialOrientation });
+    setCompactLandscape(isCompactLandscape(window.innerWidth, window.innerHeight));
+    setIsDesktop(window.innerWidth >= 1024);
+
+    const syncViewport = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      setFrameState((prev) => resolveAspectOnResize(prev, w, h));
+      setCompactLandscape(isCompactLandscape(w, h));
+      setIsDesktop(w >= 1024);
+    };
+
+    const mql = window.matchMedia("(orientation: landscape)");
+    window.addEventListener("resize", syncViewport);
+    window.addEventListener("orientationchange", syncViewport);
+    mql.addEventListener("change", syncViewport);
+    return () => {
+      window.removeEventListener("resize", syncViewport);
+      window.removeEventListener("orientationchange", syncViewport);
+      mql.removeEventListener("change", syncViewport);
+    };
+  }, []);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const measure = () => {
+      setStageBox((prev) => {
+        const w = Math.floor(stage.clientWidth);
+        const h = Math.floor(stage.clientHeight);
+        return prev.w === w && prev.h === h ? prev : { w, h };
+      });
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [compactLandscape, isDesktop]);
 
   useEffect(() => {
     if (status !== "live") return;
@@ -216,6 +300,13 @@ export function PhotoBooth() {
     savePrefs(prefs);
   }
 
+  function toggleAspect() {
+    setFrameState((prev) => ({
+      ...prev,
+      aspect: prev.aspect === "16:9" ? "9:16" : "16:9",
+    }));
+  }
+
   async function openCamera(nextFacing: Facing, flip: boolean) {
     if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
       setStatus("unsupported");
@@ -224,11 +315,12 @@ export function PhotoBooth() {
     setStatus("requesting");
     setNotice(null);
     const previous = streamRef.current;
+    const ideal = cameraIdealSize(aspectRef.current);
     try {
       let video: MediaTrackConstraints = {
         facingMode: { ideal: nextFacing },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
+        width: { ideal: ideal.width },
+        height: { ideal: ideal.height },
       };
       if (flip) {
         const devices = await navigator.mediaDevices.enumerateDevices();
@@ -238,8 +330,8 @@ export function PhotoBooth() {
         if (other) {
           video = {
             deviceId: { exact: other.deviceId },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
+            width: { ideal: ideal.width },
+            height: { ideal: ideal.height },
           };
         }
       }
@@ -292,21 +384,21 @@ export function PhotoBooth() {
     setFlashKey((key) => key + 1);
     beep(180, 0.12, mutedRef.current);
     try {
-      const frame = frameRef.current;
-      const aspect =
-        frame && frame.clientHeight > 0 ? frame.clientWidth / frame.clientHeight : 3 / 4;
+      const currentAspect = aspectRef.current;
+      const numericAspect = aspectRatioValue(currentAspect);
       const mirror = facingRef.current === "user";
       const current = filterRef.current;
       const renderer = rendererRef.current;
       const src =
         renderer && renderer.ok
-          ? renderer.snapshot(video, current, mirror, aspect)
-          : snapshotDataUrl(video, current, mirror, aspect);
+          ? renderer.snapshot(video, current, mirror, numericAspect)
+          : snapshotDataUrl(video, current, mirror, numericAspect);
       const shot: Shot = {
         id: crypto.randomUUID(),
         src,
         filter: current,
         createdAt: Date.now(),
+        aspect: currentAspect,
       };
       setShots((prev) => {
         const next = [shot, ...prev].slice(0, 8);
@@ -378,6 +470,13 @@ export function PhotoBooth() {
   const active = shots.find((shot) => shot.id === activeId) ?? null;
   const showCssVideo = status === "live" && !glOk && filter !== "anime";
   const latest = shots[0];
+  const portraitOverlay = !isDesktop && !compactLandscape;
+
+  const framePad = isDesktop ? 24 : 16;
+  const fittedLens =
+    stageBox.w > framePad && stageBox.h > framePad
+      ? computeFittedLensSize(stageBox.w - framePad, stageBox.h - framePad, aspect)
+      : null;
 
   const shutterLabel =
     status !== "live"
@@ -397,28 +496,259 @@ export function PhotoBooth() {
             ? "Tap the shutter. No countdown."
             : `Tap the shutter. ${countdown} second countdown.`;
 
-  return (
-    <main className="mx-auto flex h-dvh w-full max-w-6xl flex-col overflow-hidden px-4 py-3">
-      <header className="flex shrink-0 items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-3xl leading-none tracking-wide">Popbooth</h1>
-          <p className="mt-1 text-sm text-muted">A sticker booth for your webcam</p>
-        </div>
-        <p className="inline-flex items-center gap-2 rounded-full bg-booth px-3 py-2 text-sm font-semibold">
-          <span
+  const lensStage = (
+    <div
+      ref={stageRef}
+      className="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden"
+    >
+      <div
+        className="booth-frame relative shrink-0 rounded-3xl p-2 lg:p-3"
+        style={
+          fittedLens
+            ? {
+                width: `${fittedLens.w + framePad}px`,
+                height: `${fittedLens.h + framePad}px`,
+              }
+            : {
+                aspectRatio: aspect === "16:9" ? "16 / 9" : "9 / 16",
+                maxWidth: "100%",
+                maxHeight: "100%",
+                width: aspect === "16:9" ? "100%" : "auto",
+                height: aspect === "9:16" ? "100%" : "auto",
+              }
+        }
+      >
+        <div className="relative h-full w-full overflow-hidden rounded-2xl bg-ink">
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            autoPlay
             className={
-              "h-2.5 w-2.5 rounded-full " +
-              (status === "live"
-                ? "live-dot bg-gold"
-                : status === "idle" || status === "requesting"
-                  ? "bg-muted"
-                  : "bg-shutter")
+              "absolute inset-0 h-full w-full object-cover " +
+              (showCssVideo ? "" : "invisible ") +
+              (showCssVideo && facing === "user" ? "mirror-x" : "")
             }
-            aria-hidden
+            style={showCssVideo ? { filter: CSS_FILTER[filter] } : undefined}
           />
-          {PILL[status]}
-        </p>
-      </header>
+          {status === "live" && (
+            <canvas
+              ref={canvasRef}
+              className={
+                "absolute inset-0 h-full w-full " +
+                (glOk || filter === "anime" ? "" : "invisible")
+              }
+            />
+          )}
+          {status !== "live" && <StatePanel status={status} liftForOverlay={portraitOverlay} />}
+
+          {/* Optical lens corner framing marks (UI-only, never captured) */}
+          <span
+            aria-hidden
+            className="lens-bracket top-2 left-2 rounded-tl-md border-t-2 border-l-2"
+          />
+          <span
+            aria-hidden
+            className="lens-bracket top-2 right-2 rounded-tr-md border-t-2 border-r-2"
+          />
+          <span
+            aria-hidden
+            className="lens-bracket bottom-2 left-2 rounded-bl-md border-b-2 border-l-2"
+          />
+          <span
+            aria-hidden
+            className="lens-bracket right-2 bottom-2 rounded-br-md border-r-2 border-b-2"
+          />
+
+          {/* Top Lens HUD */}
+          {!holdSrc && count === null && (
+            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-between gap-2">
+              <div className="pointer-events-auto flex items-center gap-1.5">
+                <span className="rounded-full bg-ink/80 px-2.5 py-1 text-xs font-semibold text-cream backdrop-blur-xs sm:text-sm">
+                  {filterLabel(filter)}
+                </span>
+                <button
+                  type="button"
+                  onClick={toggleAspect}
+                  aria-label={`Switch lens framing to ${aspect === "16:9" ? "9:16" : "16:9"}`}
+                  title={`Lens ${aspect} — tap to switch`}
+                  className="inline-flex min-h-7 items-center gap-1 rounded-full border border-gold/45 bg-ink/80 px-2.5 py-1 text-xs font-semibold text-gold backdrop-blur-xs transition-transform duration-150 ease-out active:scale-[0.96] sm:text-sm"
+                >
+                  {aspect === "16:9" ? (
+                    <Monitor className="size-3.5" aria-hidden />
+                  ) : (
+                    <Smartphone className="size-3.5" aria-hidden />
+                  )}
+                  {aspect}
+                </button>
+              </div>
+
+              {!isDesktop && (
+                <div className="pointer-events-auto flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => rememberPrefs({ countdown: nextCountdown(countdown) })}
+                    aria-label={`Countdown ${countdown === 0 ? "off" : `${countdown} seconds`}. Tap to change.`}
+                    className="inline-flex min-h-8 items-center gap-1 rounded-full bg-ink/80 px-2.5 py-1 text-xs font-semibold text-cream backdrop-blur-xs transition-transform duration-150 ease-out active:scale-[0.96]"
+                  >
+                    <Timer className="size-3.5 text-gold" aria-hidden />
+                    {countdown === 0 ? "Off" : `${countdown}s`}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={muted}
+                    aria-label={muted ? "Unmute shutter sounds" : "Mute shutter sounds"}
+                    onClick={() => rememberPrefs({ muted: !muted })}
+                    className="grid h-8 w-8 place-items-center rounded-full bg-ink/80 text-cream backdrop-blur-xs transition-transform duration-150 ease-out active:scale-[0.96]"
+                  >
+                    {muted ? (
+                      <VolumeX className="size-4" aria-hidden />
+                    ) : (
+                      <Volume2 className="size-4" aria-hidden />
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {status === "live" && count !== null && (
+            <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center">
+              <span key={count} className="count-num text-8xl leading-none">
+                {count}
+              </span>
+            </div>
+          )}
+
+          {status === "live" && !holdSrc && count === null && (
+            <p
+              className={
+                "pointer-events-none absolute inset-x-3 z-10 text-center text-xs sm:text-sm " +
+                (portraitOverlay ? "bottom-36" : "bottom-3")
+              }
+            >
+              <span className="rounded-full bg-ink/75 px-3 py-1 backdrop-blur-xs">
+                {facing === "user"
+                  ? "Front camera · mirrored"
+                  : "Rear camera · not mirrored"}
+              </span>
+            </p>
+          )}
+
+          {holdSrc && (
+            <img
+              src={holdSrc}
+              alt=""
+              className="absolute inset-0 z-10 h-full w-full object-cover"
+            />
+          )}
+
+          {flashKey > 0 && (
+            <div key={flashKey} className="flash-overlay absolute inset-0 z-30" aria-hidden />
+          )}
+
+          {notice && (
+            <p
+              role="status"
+              className={
+                "absolute left-1/2 z-30 max-w-xs -translate-x-1/2 rounded-full bg-gold px-3 py-1.5 text-center text-xs font-semibold text-ink sm:text-sm " +
+                (portraitOverlay ? "bottom-44" : "bottom-12")
+              }
+            >
+              {notice}
+            </p>
+          )}
+
+          {/* Portrait mobile camera-app bottom overlay */}
+          {portraitOverlay && (
+            <div className="lens-scrim absolute inset-x-0 bottom-0 z-20 flex flex-col gap-2.5 px-3 pt-8 pb-3">
+              <div className="no-scrollbar flex w-full gap-1.5 overflow-x-auto pb-0.5">
+                {FILTERS.map((item) => {
+                  const selected = item.id === filter;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => rememberPrefs({ filter: item.id })}
+                      className={
+                        "flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold backdrop-blur-xs transition-transform duration-150 ease-out active:scale-[0.96] " +
+                        (selected
+                          ? "bg-cream text-ink"
+                          : "bg-ink/75 text-cream ring-1 ring-cream/15")
+                      }
+                    >
+                      <Swatch id={item.id} />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between px-2">
+                <StripThumbButton
+                  latest={latest}
+                  count={shots.length}
+                  onClick={() => setStripOpen(true)}
+                />
+
+                <button
+                  type="button"
+                  aria-label={shutterLabel}
+                  disabled={status === "requesting"}
+                  onClick={() => {
+                    void onShutter();
+                  }}
+                  className="grid h-18 w-18 place-items-center rounded-full bg-gold p-1.5 shadow-lg transition-transform duration-150 ease-out active:not-disabled:scale-[0.96] disabled:opacity-40"
+                >
+                  <span className="grid h-full w-full place-items-center rounded-full bg-shutter text-ink">
+                    {status === "requesting" ? (
+                      <LoaderCircle className="size-7 animate-spin" aria-hidden />
+                    ) : (
+                      <Aperture className="size-7" aria-hidden />
+                    )}
+                  </span>
+                </button>
+
+                <IconButton
+                  label={canFlip ? "Flip camera" : "Flip camera unavailable"}
+                  disabled={!canFlip || status !== "live" || count !== null}
+                  compact
+                  onClick={() => {
+                    void openCamera(facing === "user" ? "environment" : "user", true);
+                  }}
+                >
+                  <SwitchCamera className="size-5" aria-hidden />
+                </IconButton>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <main
+      className={
+        "mx-auto flex h-dvh w-full max-w-6xl flex-col overflow-hidden " +
+        (compactLandscape ? "px-3 py-2" : "px-3 py-2 lg:px-4 lg:py-3")
+      }
+    >
+      {!compactLandscape && (
+        <header className="flex shrink-0 items-center justify-between gap-3">
+          <div>
+            <h1 className="font-display text-2xl leading-none tracking-wide lg:text-3xl">
+              Popbooth
+            </h1>
+            <p className="mt-1 hidden text-sm text-muted lg:block">
+              A sticker booth for your webcam
+            </p>
+          </div>
+          <StatusPill status={status} />
+        </header>
+      )}
+
       <p className="sr-only" aria-live="polite">
         {status === "live" ? "Camera is live" : STATE_COPY[status].title}
       </p>
@@ -426,97 +756,39 @@ export function PhotoBooth() {
         {count !== null ? `Countdown ${count}` : ""}
       </p>
 
-      <div className="mt-3 flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-          <div ref={frameRef} className="booth-frame relative min-h-0 flex-1 rounded-3xl p-3">
-            <div className="relative h-full overflow-hidden rounded-2xl bg-ink">
-              <video
-                ref={videoRef}
-                playsInline
-                muted
-                autoPlay
-                className={
-                  "absolute inset-0 h-full w-full object-cover " +
-                  (showCssVideo ? "" : "invisible ") +
-                  (showCssVideo && facing === "user" ? "mirror-x" : "")
-                }
-                style={showCssVideo ? { filter: CSS_FILTER[filter] } : undefined}
-              />
-              {status === "live" && (
-                <canvas
-                  ref={canvasRef}
-                  className={
-                    "absolute inset-0 h-full w-full " +
-                    (glOk || filter === "anime" ? "" : "invisible")
-                  }
-                />
-              )}
-              {status !== "live" && <StatePanel status={status} />}
-              {status === "live" && count !== null && (
-                <div className="pointer-events-none absolute inset-0 grid place-items-center">
-                  <span key={count} className="count-num text-8xl leading-none">
-                    {count}
-                  </span>
-                </div>
-              )}
-              {status === "live" && !holdSrc && count === null && (
-                <>
-                  <p className="pointer-events-none absolute top-3 left-3 rounded-full bg-ink/75 px-3 py-1 text-sm font-semibold">
-                    {filterLabel(filter)}
-                  </p>
-                  <p className="pointer-events-none absolute inset-x-3 bottom-3 text-center text-sm">
-                    <span className="rounded-full bg-ink/75 px-3 py-1">
-                      {facing === "user"
-                        ? "Front camera · mirrored"
-                        : "Rear camera · not mirrored"}
-                    </span>
-                  </p>
-                </>
-              )}
-              {holdSrc && (
-                <img
-                  src={holdSrc}
-                  alt=""
-                  className="absolute inset-0 h-full w-full object-cover"
-                />
-              )}
-              {flashKey > 0 && (
-                <div key={flashKey} className="flash-overlay absolute inset-0" aria-hidden />
-              )}
-              {notice && (
-                <p
-                  role="status"
-                  className="absolute bottom-14 left-1/2 z-20 max-w-xs -translate-x-1/2 rounded-full bg-gold px-3 py-2 text-center text-sm font-semibold text-ink"
-                >
-                  {notice}
-                </p>
-              )}
+      {compactLandscape ? (
+        /* Landscape mobile: large 16:9 lens left + compact right camera rail */
+        <div className="flex min-h-0 flex-1 flex-row gap-2.5">
+          {lensStage}
+
+          <aside className="flex w-44 shrink-0 flex-col justify-between rounded-2xl bg-booth p-2.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <h1 className="font-display text-lg leading-none tracking-wide">Popbooth</h1>
+              <StatusPill status={status} compact />
             </div>
-          </div>
 
-          <div className="min-w-0 lg:hidden">
-            <Controls
-              filter={filter}
-              countdown={countdown}
-              muted={muted}
-              idPrefix="hand"
-              onFilter={(id) => rememberPrefs({ filter: id })}
-              onCountdown={(len) => rememberPrefs({ countdown: len })}
-              onMuted={(next) => rememberPrefs({ muted: next })}
-            />
-          </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {FILTERS.map((item) => {
+                const selected = item.id === filter;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => rememberPrefs({ filter: item.id })}
+                    className={
+                      "flex min-h-9 items-center gap-1.5 rounded-xl px-2 text-left text-[11px] font-semibold leading-tight transition-transform duration-150 ease-out active:scale-[0.96] " +
+                      (selected ? "bg-cream text-ink" : "bg-panel text-cream")
+                    }
+                  >
+                    <Swatch id={item.id} small />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-          <div className="shrink-0">
-            <div className="flex items-center justify-center gap-5">
-              <IconButton
-                label={canFlip ? "Flip camera" : "Flip camera unavailable"}
-                disabled={!canFlip || status !== "live" || count !== null}
-                onClick={() => {
-                  void openCamera(facing === "user" ? "environment" : "user", true);
-                }}
-              >
-                <SwitchCamera className="size-6" aria-hidden />
-              </IconButton>
+            <div className="flex flex-col items-center gap-2">
               <button
                 type="button"
                 aria-label={shutterLabel}
@@ -524,89 +796,218 @@ export function PhotoBooth() {
                 onClick={() => {
                   void onShutter();
                 }}
-                className="grid h-20 w-20 place-items-center rounded-full bg-gold p-1.5 transition-transform duration-150 ease-out active:not-disabled:scale-[0.96] disabled:opacity-40"
+                className="grid h-16 w-16 place-items-center rounded-full bg-gold p-1 transition-transform duration-150 ease-out active:not-disabled:scale-[0.96] disabled:opacity-40"
               >
                 <span className="grid h-full w-full place-items-center rounded-full bg-shutter text-ink">
                   {status === "requesting" ? (
-                    <LoaderCircle className="size-8 animate-spin" aria-hidden />
+                    <LoaderCircle className="size-7 animate-spin" aria-hidden />
                   ) : (
-                    <Aperture className="size-8" aria-hidden />
+                    <Aperture className="size-7" aria-hidden />
                   )}
                 </span>
               </button>
-              <IconButton
-                label="Download latest shot"
-                disabled={!latest}
-                onClick={() => {
-                  if (latest) downloadShot(latest);
-                }}
-              >
-                <Download className="size-6" aria-hidden />
-              </IconButton>
-            </div>
-            <p className="mt-2 text-center text-sm text-muted">{shutterHint}</p>
-          </div>
 
-          <section
-            className="strip-rail min-w-0 shrink-0 rounded-2xl px-5 py-3 text-ink"
-            aria-label="Recent shots"
-          >
-            <div className="mb-2 flex items-baseline justify-between gap-3">
-              <h2 className="font-display text-lg leading-none">Strip</h2>
-              <p className="text-sm text-booth">
-                {shots.length === 0 ? "Empty" : `${shots.length} on this device`}
-              </p>
+              <div className="flex w-full items-center justify-between px-1">
+                <StripThumbButton
+                  latest={latest}
+                  count={shots.length}
+                  compact
+                  onClick={() => setStripOpen(true)}
+                />
+                <IconButton
+                  label={canFlip ? "Flip camera" : "Flip camera unavailable"}
+                  disabled={!canFlip || status !== "live" || count !== null}
+                  compact
+                  onClick={() => {
+                    void openCamera(facing === "user" ? "environment" : "user", true);
+                  }}
+                >
+                  <SwitchCamera className="size-5" aria-hidden />
+                </IconButton>
+              </div>
             </div>
-            {shots.length === 0 ? (
-              <p className="py-2 text-sm text-booth">
-                Shots land here after the flash. Nothing is uploaded.
-              </p>
-            ) : (
-              <ul className="flex gap-2 overflow-x-auto pb-1">
-                {shots.map((shot) => (
-                  <li key={shot.id} className="shrink-0">
+          </aside>
+        </div>
+      ) : (
+        /* Portrait mobile (camera overlay inside lens) & Desktop two-column booth */
+        <div className="mt-2 flex min-h-0 flex-1 flex-col gap-3 lg:mt-3 lg:flex-row">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+            {lensStage}
+
+            {isDesktop && (
+              <>
+                <div className="shrink-0">
+                  <div className="flex items-center justify-center gap-5">
+                    <IconButton
+                      label={canFlip ? "Flip camera" : "Flip camera unavailable"}
+                      disabled={!canFlip || status !== "live" || count !== null}
+                      onClick={() => {
+                        void openCamera(facing === "user" ? "environment" : "user", true);
+                      }}
+                    >
+                      <SwitchCamera className="size-6" aria-hidden />
+                    </IconButton>
                     <button
                       type="button"
-                      onClick={() => setActiveId(shot.id)}
-                      className={
-                        "w-16 overflow-hidden rounded-lg transition-transform duration-150 ease-out active:scale-[0.96] " +
-                        (shot.id === latest?.id ? "ring-2 ring-gold" : "ring-2 ring-transparent")
-                      }
-                      aria-label={`Open ${filterLabel(shot.filter)} shot`}
+                      aria-label={shutterLabel}
+                      disabled={status === "requesting"}
+                      onClick={() => {
+                        void onShutter();
+                      }}
+                      className="grid h-20 w-20 place-items-center rounded-full bg-gold p-1.5 transition-transform duration-150 ease-out active:not-disabled:scale-[0.96] disabled:opacity-40"
                     >
-                      <img
-                        src={shot.src}
-                        alt=""
-                        className="aspect-3/4 w-full object-cover"
-                      />
+                      <span className="grid h-full w-full place-items-center rounded-full bg-shutter text-ink">
+                        {status === "requesting" ? (
+                          <LoaderCircle className="size-8 animate-spin" aria-hidden />
+                        ) : (
+                          <Aperture className="size-8" aria-hidden />
+                        )}
+                      </span>
                     </button>
-                  </li>
-                ))}
-              </ul>
+                    <IconButton
+                      label="Download latest shot"
+                      disabled={!latest}
+                      onClick={() => {
+                        if (latest) downloadShot(latest);
+                      }}
+                    >
+                      <Download className="size-6" aria-hidden />
+                    </IconButton>
+                  </div>
+                  <p className="mt-2 text-center text-sm text-muted">{shutterHint}</p>
+                </div>
+
+                <section
+                  className="strip-rail min-w-0 shrink-0 rounded-2xl px-5 py-3 text-ink"
+                  aria-label="Recent shots"
+                >
+                  <div className="mb-2 flex items-baseline justify-between gap-3">
+                    <h2 className="font-display text-lg leading-none">Strip</h2>
+                    <p className="text-sm text-booth">
+                      {shots.length === 0 ? "Empty" : `${shots.length} on this device`}
+                    </p>
+                  </div>
+                  {shots.length === 0 ? (
+                    <p className="py-2 text-sm text-booth">
+                      Shots land here after the flash. Nothing is uploaded.
+                    </p>
+                  ) : (
+                    <ul className="flex items-center gap-2 overflow-x-auto pb-1">
+                      {shots.map((shot) => (
+                        <li key={shot.id} className="shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setActiveId(shot.id)}
+                            className={
+                              "block h-16 overflow-hidden rounded-lg bg-ink transition-transform duration-150 ease-out active:scale-[0.96] " +
+                              shotAspectClass(shot.aspect) +
+                              " " +
+                              (shot.id === latest?.id
+                                ? "ring-2 ring-gold"
+                                : "ring-2 ring-transparent")
+                            }
+                            aria-label={`Open ${filterLabel(shot.filter)} shot`}
+                          >
+                            <img src={shot.src} alt="" className="h-full w-full object-cover" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              </>
             )}
-          </section>
-        </div>
-
-        <aside className="hidden w-72 shrink-0 flex-col lg:flex">
-          <div className="flex flex-1 flex-col rounded-3xl bg-booth p-4">
-            <Controls
-              filter={filter}
-              countdown={countdown}
-              muted={muted}
-              stacked
-              idPrefix="desk"
-              onFilter={(id) => rememberPrefs({ filter: id })}
-              onCountdown={(len) => rememberPrefs({ countdown: len })}
-              onMuted={(next) => rememberPrefs({ muted: next })}
-            />
-            <p className="mt-4 text-sm leading-relaxed text-muted">
-              Pick a look, count it down, then hit the shutter. Anime draws flat cel color and ink
-              lines while you pose. The download matches the preview.
-            </p>
           </div>
-        </aside>
-      </div>
 
+          <aside className="hidden w-72 shrink-0 flex-col lg:flex">
+            <div className="flex flex-1 flex-col rounded-3xl bg-booth p-4">
+              <Controls
+                filter={filter}
+                countdown={countdown}
+                muted={muted}
+                stacked
+                idPrefix="desk"
+                onFilter={(id) => rememberPrefs({ filter: id })}
+                onCountdown={(len) => rememberPrefs({ countdown: len })}
+                onMuted={(next) => rememberPrefs({ muted: next })}
+              />
+              <p className="mt-4 text-sm leading-relaxed text-muted">
+                Pick a look, frame in 9:16 or 16:9, then hit the shutter. MAPPA Cel smooths frames
+                into painted cel planes with indigo ink and highlight glow. The download matches
+                the preview.
+              </p>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Mobile Strip Drawer / Sheet */}
+      <Dialog.Root open={stripOpen} onOpenChange={setStripOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-40 bg-ink/80 backdrop-blur-xs" />
+          <Dialog.Content className="fixed inset-x-0 bottom-0 z-50 mx-auto max-h-[76dvh] w-full max-w-lg rounded-t-3xl bg-cream p-4 text-ink shadow-2xl focus:outline-none">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <Dialog.Title className="font-display text-2xl leading-none">Strip</Dialog.Title>
+                <Dialog.Description className="mt-1 text-sm text-booth">
+                  {shots.length === 0
+                    ? "Shots land here after the flash. Nothing is uploaded."
+                    : `${shots.length} on this device · tap any frame to inspect`}
+                </Dialog.Description>
+              </div>
+              <Dialog.Close
+                type="button"
+                aria-label="Close strip"
+                className="grid h-10 w-10 place-items-center rounded-full bg-ink text-cream transition-transform duration-150 ease-out active:scale-[0.96]"
+              >
+                <X className="size-5" aria-hidden />
+              </Dialog.Close>
+            </div>
+
+            {shots.length > 0 && (
+              <>
+                <ul className="mt-4 flex items-center gap-2.5 overflow-x-auto pb-2">
+                  {shots.map((shot) => (
+                    <li key={shot.id} className="shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStripOpen(false);
+                          setActiveId(shot.id);
+                        }}
+                        className={
+                          "block h-28 overflow-hidden rounded-xl bg-ink transition-transform duration-150 ease-out active:scale-[0.96] " +
+                          shotAspectClass(shot.aspect) +
+                          " " +
+                          (shot.id === latest?.id
+                            ? "ring-2 ring-gold"
+                            : "ring-2 ring-booth/20")
+                        }
+                        aria-label={`Open ${filterLabel(shot.filter)} shot`}
+                      >
+                        <img src={shot.src} alt="" className="h-full w-full object-cover" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+
+                {latest && (
+                  <button
+                    type="button"
+                    onClick={() => downloadShot(latest)}
+                    className="mt-3 inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-shutter font-semibold text-ink transition-transform duration-150 ease-out active:scale-[0.96]"
+                  >
+                    <Download className="size-4" aria-hidden />
+                    Download latest shot
+                  </button>
+                )}
+              </>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Shot Inspection Lightbox */}
       <Dialog.Root
         open={active !== null}
         onOpenChange={(open) => {
@@ -614,8 +1015,13 @@ export function PhotoBooth() {
         }}
       >
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-40 bg-ink/80" />
-          <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-full max-w-sm -translate-x-1/2 -translate-y-1/2 px-4 focus:outline-none">
+          <Dialog.Overlay className="fixed inset-0 z-40 bg-ink/85 backdrop-blur-xs" />
+          <Dialog.Content
+            className={
+              "fixed top-1/2 left-1/2 z-50 w-full -translate-x-1/2 -translate-y-1/2 px-4 focus:outline-none " +
+              (active?.aspect === "16:9" ? "max-w-2xl" : "max-w-sm")
+            }
+          >
             {active && (
               <div className="rounded-3xl bg-cream p-3 text-ink">
                 <div className="flex items-start justify-between gap-3 px-1">
@@ -625,6 +1031,7 @@ export function PhotoBooth() {
                     </Dialog.Title>
                     <Dialog.Description className="mt-1 text-sm text-booth">
                       {formatWhen(active.createdAt)}
+                      {active.aspect ? ` · ${active.aspect}` : ""}
                     </Dialog.Description>
                   </div>
                   <Dialog.Close
@@ -635,7 +1042,13 @@ export function PhotoBooth() {
                     <X className="size-5" aria-hidden />
                   </Dialog.Close>
                 </div>
-                <img src={active.src} alt="" className="mt-3 w-full rounded-2xl" />
+                <div className="mt-3 flex justify-center overflow-hidden rounded-2xl bg-ink">
+                  <img
+                    src={active.src}
+                    alt=""
+                    className="max-h-[68dvh] w-auto object-contain"
+                  />
+                </div>
                 <div className="mt-3 grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -660,6 +1073,65 @@ export function PhotoBooth() {
         </Dialog.Portal>
       </Dialog.Root>
     </main>
+  );
+}
+
+function StatusPill({ status, compact = false }: { status: CamStatus; compact?: boolean }) {
+  return (
+    <p
+      className={
+        "inline-flex items-center gap-1.5 rounded-full bg-booth font-semibold " +
+        (compact ? "px-2 py-1 text-xs" : "px-3 py-1.5 text-sm")
+      }
+    >
+      <span
+        className={
+          "h-2 w-2 rounded-full " +
+          (status === "live"
+            ? "live-dot bg-gold"
+            : status === "idle" || status === "requesting"
+              ? "bg-muted"
+              : "bg-shutter")
+        }
+        aria-hidden
+      />
+      {PILL[status]}
+    </p>
+  );
+}
+
+function StripThumbButton({
+  latest,
+  count,
+  compact = false,
+  onClick,
+}: {
+  latest: Shot | undefined;
+  count: number;
+  compact?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={count === 0 ? "Open strip (empty)" : `Open strip (${count} shots)`}
+      className={
+        "relative grid place-items-center overflow-hidden rounded-2xl bg-panel text-cream ring-1 ring-cream/20 transition-transform duration-150 ease-out active:scale-[0.96] " +
+        (compact ? "h-11 w-11" : "h-12 w-12")
+      }
+    >
+      {latest ? (
+        <img src={latest.src} alt="" className="h-full w-full object-cover" />
+      ) : (
+        <Images className="size-5 text-cream/85" aria-hidden />
+      )}
+      {count > 0 && (
+        <span className="absolute right-0.5 bottom-0.5 rounded-full bg-gold px-1.5 text-[10px] font-bold text-ink">
+          {count}
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -708,7 +1180,7 @@ function Controls({
                 }
               >
                 <Swatch id={item.id} />
-                <span>
+                <span className="min-w-0">
                   <span className="block leading-tight">{item.label}</span>
                   {stacked && (
                     <span
@@ -730,7 +1202,11 @@ function Controls({
           <p id={countdownId} className="mb-2 text-sm font-semibold text-muted">
             Countdown
           </p>
-          <div role="radiogroup" aria-labelledby={countdownId} className="flex rounded-full bg-panel p-1">
+          <div
+            role="radiogroup"
+            aria-labelledby={countdownId}
+            className="flex rounded-full bg-panel p-1"
+          >
             {(
               [
                 [0, "Off"],
@@ -775,7 +1251,7 @@ function Controls({
   );
 }
 
-function Swatch({ id }: { id: FilterId }) {
+function Swatch({ id, small = false }: { id: FilterId; small?: boolean }) {
   const tone =
     id === "clean"
       ? "bg-cream"
@@ -787,18 +1263,25 @@ function Swatch({ id }: { id: FilterId }) {
             ? "bg-ink"
             : id === "pop"
               ? "bg-shutter"
-              : "bg-panel ring-1 ring-cream";
-  return <span aria-hidden className={"h-4 w-4 shrink-0 rounded-full " + tone} />;
+              : "bg-[#231a42] ring-1.5 ring-gold";
+  return (
+    <span
+      aria-hidden
+      className={(small ? "h-3 w-3 " : "h-4 w-4 ") + "shrink-0 rounded-full " + tone}
+    />
+  );
 }
 
 function IconButton({
   label,
   disabled,
+  compact = false,
   onClick,
   children,
 }: {
   label: string;
   disabled?: boolean;
+  compact?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -809,14 +1292,23 @@ function IconButton({
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className="grid h-14 w-14 place-items-center rounded-full bg-panel text-cream transition-transform duration-150 ease-out active:not-disabled:scale-[0.96] disabled:opacity-40"
+      className={
+        "grid place-items-center rounded-full bg-panel text-cream transition-transform duration-150 ease-out active:not-disabled:scale-[0.96] disabled:opacity-40 " +
+        (compact ? "h-11 w-11" : "h-14 w-14")
+      }
     >
       {children}
     </button>
   );
 }
 
-function StatePanel({ status }: { status: Exclude<CamStatus, "live"> }) {
+function StatePanel({
+  status,
+  liftForOverlay = false,
+}: {
+  status: Exclude<CamStatus, "live">;
+  liftForOverlay?: boolean;
+}) {
   const copy = STATE_COPY[status];
   const Icon =
     status === "requesting"
@@ -831,7 +1323,12 @@ function StatePanel({ status }: { status: Exclude<CamStatus, "live"> }) {
               ? TriangleAlert
               : Camera;
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+    <div
+      className={
+        "absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center " +
+        (liftForOverlay ? "pb-36" : "")
+      }
+    >
       <span className="grid h-16 w-16 place-items-center rounded-full bg-booth text-gold">
         <Icon className={"size-8 " + (status === "requesting" ? "animate-spin" : "")} aria-hidden />
       </span>

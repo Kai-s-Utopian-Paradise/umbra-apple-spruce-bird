@@ -81,6 +81,31 @@
   background-position: left center, right center;
 }
 
+.lens-bracket {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+  border-color: color-mix(in srgb, var(--color-gold) 72%, var(--color-cream));
+}
+
+.lens-scrim {
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--color-ink) 90%, transparent) 0%,
+    color-mix(in srgb, var(--color-ink) 56%, transparent) 58%,
+    transparent 100%
+  );
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @keyframes count-in {
   from {
     opacity: 0;
