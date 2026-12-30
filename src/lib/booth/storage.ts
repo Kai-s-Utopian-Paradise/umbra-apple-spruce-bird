@@ -1,4 +1,4 @@
-import { isFilterId, type FilterId, type Shot } from "@/lib/booth/filters";
+import { isFilterId, isFrameAspect, type FilterId, type Shot } from "./filters.ts";
 
 const SHOTS_KEY = "popbooth.shots.v1";
 const PREFS_KEY = "popbooth.prefs.v1";
@@ -49,9 +49,10 @@ export function loadPrefs(): BoothPrefs {
     const parsed = JSON.parse(raw) as Partial<BoothPrefs>;
     return {
       filter: isFilterId(parsed.filter) ? parsed.filter : DEFAULT_PREFS.filter,
-      countdown: parsed.countdown === 0 || parsed.countdown === 3 || parsed.countdown === 5
-        ? parsed.countdown
-        : DEFAULT_PREFS.countdown,
+      countdown:
+        parsed.countdown === 0 || parsed.countdown === 3 || parsed.countdown === 5
+          ? parsed.countdown
+          : DEFAULT_PREFS.countdown,
       muted: Boolean(parsed.muted),
     };
   } catch {
@@ -75,6 +76,7 @@ function isShot(value: unknown): value is Shot {
     typeof shot.src === "string" &&
     shot.src.startsWith("data:image/") &&
     isFilterId(shot.filter) &&
-    typeof shot.createdAt === "number"
+    typeof shot.createdAt === "number" &&
+    (shot.aspect === undefined || isFrameAspect(shot.aspect))
   );
 }

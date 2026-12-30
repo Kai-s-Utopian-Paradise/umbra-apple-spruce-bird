@@ -1,10 +1,13 @@
 export type FilterId = "clean" | "film" | "flash" | "noir" | "pop" | "anime";
 
+export type FrameAspect = "9:16" | "16:9";
+
 export type Shot = {
   id: string;
   src: string;
   filter: FilterId;
   createdAt: number;
+  aspect?: FrameAspect;
 };
 
 export type Facing = "user" | "environment";
@@ -24,7 +27,7 @@ export const FILTERS: { id: FilterId; label: string; blurb: string }[] = [
   { id: "flash", label: "Cool Flash", blurb: "Bright and airy" },
   { id: "noir", label: "Noir", blurb: "Hard black and white" },
   { id: "pop", label: "Pop", blurb: "Sticker color" },
-  { id: "anime", label: "Anime", blurb: "Cel color, ink lines" },
+  { id: "anime", label: "MAPPA Cel", blurb: "Cel planes, ink & glow" },
 ];
 
 export const FILTER_INDEX: Record<FilterId, number> = {
@@ -46,9 +49,13 @@ export const CSS_FILTER: Record<FilterId, string> = {
   flash: "brightness(1.16) contrast(1.04) saturate(0.72)",
   noir: "grayscale(1) contrast(1.28) brightness(1.04)",
   pop: "saturate(1.65) contrast(1.16)",
-  anime: "saturate(1.4) contrast(1.45)",
+  anime: "saturate(1.3) contrast(1.25)",
 };
 
 export function isFilterId(value: unknown): value is FilterId {
   return typeof value === "string" && value in FILTER_INDEX;
+}
+
+export function isFrameAspect(value: unknown): value is FrameAspect {
+  return value === "9:16" || value === "16:9";
 }
